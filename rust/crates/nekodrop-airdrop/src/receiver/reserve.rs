@@ -36,7 +36,12 @@ impl Lease {
             .map_err(|_| UploadFail::Http(503, "receive buffers busy".into()))?;
         let mut lease = Self {
             _memory: memory,
-            _slot: slot, dest: dest.canonicalize().unwrap_or_else(|_| dest.to_owned()), bytes: 0,
+            _slot: slot,
+            dest: dest
+                .canonicalize()
+                .map(|p| nekodrop_transfer::paths::strip_verbatim(&p))
+                .unwrap_or_else(|_| nekodrop_transfer::paths::strip_verbatim(dest)),
+            bytes: 0,
         };
         lease.refresh(percent, total)?;
         Ok(lease)
@@ -76,4 +81,11 @@ fn reservations_do_not_overcommit_or_wrap() {
     assert!(charge(100, 90, Some(11)).is_err());
     assert_eq!(charge(100, 90, Some(10)).ok(), Some(10));
     assert!(charge(100, u64::MAX, Some(1)).is_err());
+    let tmp = std::env::temp_dir();
+    let lease = Lease::acquire(&tmp, 90, Some(16)).ok().expect("lease");
+    assert!(
+        !lease.path().to_string_lossy().starts_with(r"\\?\"),
+        "Lease::path() leaked verbatim prefix: {}",
+        lease.path().display()
+    );
 }

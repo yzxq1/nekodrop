@@ -404,7 +404,19 @@ impl Incoming {
                 }
             }
         }
-        let folder = acc.folder.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| self.settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone());
+        let folder = nekodrop_transfer::paths::strip_verbatim(
+            &acc.folder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| {
+                    self.settings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .dest
+                        .clone()
+                }),
+        );
         let list: Vec<&str> = names.iter().map(|s| s.name.as_str()).collect();
         let mut fields = json!({"id": acc.key, "folder": folder.to_string_lossy(), "names": list, "live": live_photos(names),
                                 "peer": acc.addr(), "address": acc.addr()});

@@ -412,9 +412,10 @@ fn resolve_action(uri: &str, history: &[TransferRecord], inbox: &std::path::Path
             else { None }
         }
         "folder" => {
-            let dir = std::path::PathBuf::from(param("path")?);
+            let dir = nekodrop_transfer::paths::strip_verbatim(std::path::Path::new(&param("path")?));
+            let inbox = nekodrop_transfer::paths::strip_verbatim(inbox);
             if dir.is_absolute() && (dir == inbox || history.iter().filter(|r| r.is_received())
-                .flat_map(|r| &r.paths).any(|p| std::path::Path::new(p).parent() == Some(dir.as_path())))
+                .flat_map(|r| &r.paths).any(|p| nekodrop_transfer::paths::strip_verbatim(std::path::Path::new(p)).parent() == Some(dir.as_path())))
                 && dir.is_dir() { Some(ToastAction::Folder(dir)) } else { None }
         }
         _ => None,
@@ -423,7 +424,11 @@ fn resolve_action(uri: &str, history: &[TransferRecord], inbox: &std::path::Path
 
 fn copy_received(row: TransferRecord) {
     use nekodrop_win_shell::{clipboard, contract::ToastPayload, toast::show_toast};
-    let paths = row.paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+    let paths = row
+        .paths
+        .iter()
+        .map(|p| nekodrop_transfer::paths::strip_verbatim(std::path::Path::new(p)))
+        .collect::<Vec<_>>();
     let result = clipboard::set_clipboard_dual(&paths, row.is_link().then_some(&row.url), true);
     let (title,body) = if result.ok {
         (L::t("clip.copiedTitle"),L::f("clip.copied",&[&result.label]))

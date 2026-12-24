@@ -77,6 +77,21 @@ impl TransferRecord {
         matches!(self.status.as_str(), "failed" | "declined" | "cancelled")
     }
 
+    /// Strips Windows `\\?\` extended-length prefixes from `paths` and
+    /// `original_paths` when standard Win32 Shell paths apply (#687).
+    pub fn normalize_paths(&mut self) {
+        for p in &mut self.paths {
+            if let Some(clean) = nekodrop_transfer::paths::strip_dos_verbatim(p) {
+                *p = clean;
+            }
+        }
+        for p in self.original_paths.values_mut() {
+            if let Some(clean) = nekodrop_transfer::paths::strip_dos_verbatim(p) {
+                *p = clean;
+            }
+        }
+    }
+
     /// Human-readable size using the same rounding as the C# implementation.
     /// Zero bytes renders as an empty string.
     pub fn format_bytes(bytes: u64) -> String {
@@ -142,14 +157,20 @@ impl TransferHistory {
             return Vec::new();
         };
         items.truncate(Self::MAX_ENTRIES);
+        for item in &mut items {
+            item.normalize_paths();
+        }
         items
     }
 
     /// Writes the history atomically, keeping only the first `MAX_ENTRIES`
     /// records.
     pub fn save(path: &Path, items: &[TransferRecord]) -> io::Result<()> {
-        let kept = &items[..items.len().min(Self::MAX_ENTRIES)];
-        crate::persistence::save_json(path, kept)
+        let mut kept: Vec<TransferRecord> = items[..items.len().min(Self::MAX_ENTRIES)].to_vec();
+        for item in &mut kept {
+            item.normalize_paths();
+        }
+        crate::persistence::save_json(path, &kept)
     }
 
     /// Extracts a safe `http(s)` URL from a stored `.url` shortcut, `.webloc`
@@ -550,5 +571,34 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "abc");
         assert!(loaded[0].when.starts_with("2024-05-01"));
+    }
+
+    #[test]
+    fn normalizes_verbatim_windows_paths_on_load_and_save() {
+        let dir = test_dir("verbatim-687");
+        let path = dir.join("history.json");
+        let mut row = TransferRecord {
+            id: "live-687".into(),
+            direction: "received".into(),
+            name: "IMG_9037.JPG".into(),
+            paths: vec![
+                r"\\?\D:\Users\demo\Downloads\nekodrop\IMG_9037.JPG".into(),
+                r"\\?\UNC\nas\share\nekodrop\IMG_9037.MOV".into(),
+            ],
+            ..Default::default()
+        };
+        row.original_paths
+            .insert(0, r"\\?\D:\Users\demo\Downloads\nekodrop\IMG_9037.HEIC".into());
+        TransferHistory::save(&path, std::slice::from_ref(&row)).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains(r"\\?\"), "saved history kept verbatim prefix: {raw}");
+
+        fs::write(
+            &path,
+            r#"[{"Id":"legacy","Direction":"received","Paths":["\\\\?\\D:\\Downloads\\nekodrop\\IMG_9037.JPG"]}]"#,
+        )
+        .unwrap();
+        let loaded = TransferHistory::load(&path);
+        assert_eq!(loaded[0].paths, [r"D:\Downloads\nekodrop\IMG_9037.JPG"]);
     }
 }

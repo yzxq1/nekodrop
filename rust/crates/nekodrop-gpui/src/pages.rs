@@ -394,14 +394,14 @@ impl Ui {
                         } else if let Some(path) = item
                             .paths
                             .iter()
-                            .map(std::path::Path::new)
+                            .map(|p| nekodrop_transfer::paths::strip_verbatim(std::path::Path::new(p)))
                             .find(|p| p.exists())
                         {
                             if path.is_dir() {
                                 let _ =
-                                    std::process::Command::new("explorer.exe").arg(path).spawn();
+                                    std::process::Command::new("explorer.exe").arg(&path).spawn();
                             } else {
-                                cx.reveal_path(path);
+                                cx.reveal_path(&path);
                             }
                         } else {
                             s.missing_history_item();

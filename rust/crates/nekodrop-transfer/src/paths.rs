@@ -135,16 +135,76 @@ fn resolve_deepest(absolute: &Path) -> Option<PathBuf> {
     }
     None
 }
-fn strip_verbatim(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{}", rest));
-        }
-        if let Some(rest) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
-        }
+/// Strips a Windows extended-length verbatim prefix (`\\?\C:\...` or
+/// `\\?\UNC\server\share\...`) when the path has no extended-length need, so
+/// Win32 Shell APIs (`IShellFolder::ParseDisplayName`, `explorer.exe`) can
+/// open and reveal received files (#687).
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = strip_dos_verbatim(&text) {
+        return PathBuf::from(rest);
     }
     path.to_path_buf()
+}
+
+/// Strips a Windows extended-length verbatim prefix (`\\?\D:\...` -> `D:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) from a string slice when
+/// the resulting path fits standard Win32 Shell limits (`< 260` UTF-16 code
+/// units) and has no reserved device/trailing-dot need for `\\?\`.
+pub fn strip_dos_verbatim(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        if !rest.is_empty() && can_strip_verbatim_tail(rest, 2 + rest.encode_utf16().count()) {
+            return Some(format!(r"\\{rest}"));
+        }
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/')
+            && can_strip_verbatim_tail(&rest[3..], rest.encode_utf16().count())
+        {
+            return Some(rest.to_owned());
+        }
+    }
+    None
+}
+
+fn can_strip_verbatim_tail(tail: &str, utf16_len: usize) -> bool {
+    const WIN32_SHELL_PATH_CAP: usize = 259;
+    if utf16_len > WIN32_SHELL_PATH_CAP {
+        return false;
+    }
+    !tail
+        .split(['\\', '/'])
+        .filter(|seg| !seg.is_empty())
+        .any(|seg| seg.ends_with(' ') || seg.ends_with('.'))
+}
+
+#[cfg(test)]
+mod verbatim_tests {
+    use super::*;
+
+    #[test]
+    fn strips_standard_drive_and_unc_verbatim_prefixes() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\D:\Users\demo\Downloads\nekodrop\IMG_9037.JPG")),
+            PathBuf::from(r"D:\Users\demo\Downloads\nekodrop\IMG_9037.JPG")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\nas\share\nekodrop\IMG_9037.JPG")),
+            PathBuf::from(r"\\nas\share\nekodrop\IMG_9037.JPG")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"D:\Users\demo\Downloads\nekodrop")),
+            PathBuf::from(r"D:\Users\demo\Downloads\nekodrop")
+        );
+        // Device namespaces (`\\?\Volume{...}\`, `\\.\pipe\...`) and overlong paths stay verbatim.
+        let volume = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\nekodrop";
+        assert_eq!(strip_verbatim(Path::new(volume)), PathBuf::from(volume));
+        let long = format!(r"\\?\D:\{}", "a".repeat(260));
+        assert_eq!(strip_verbatim(Path::new(&long)), PathBuf::from(long));
+    }
 }
